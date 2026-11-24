@@ -1,0 +1,35 @@
+{
+  "name": "@corigin/cg",
+  "version": "0.1.0",
+  "description": "Wait for one GitHub repository event",
+  "license": "MIT",
+  "bin": {
+    "cg": "./bin/cg"
+  },
+  "files": [
+    "bin/cg",
+    "LICENSE",
+    "README.md"
+  ],
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "cpu": [
+    "arm64",
+    "x64"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "optionalDependencies": {
+    "@corigin/cg-darwin-arm64": "0.1.0",
+    "@corigin/cg-darwin-x64": "0.1.0",
+    "@corigin/cg-linux-arm64": "0.1.0",
+    "@corigin/cg-linux-x64": "0.1.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,17 @@
+[tools]
+rust = { version = "1.100.0", profile = "minimal" }
+node = "26.13.1"
+pnpm = "12.21.0"
+
+[tasks.build]
+description = "Build cg"
+run = "cargo build --locked"
+
+[tasks."build:release"]
+description = "Build the release binary"
+run = "cargo build --locked --release"
+
+[tasks."npm:prepare"]
+description = "Stage npm packages and available release binaries; never publish"
+depends = ["build:release"]
+run = ["pnpm exec tsc", "node npm/prepare.ts"]

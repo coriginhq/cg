@@ -1,0 +1,19 @@
+{
+  "name": "@corigin/cg-linux-x64",
+  "version": "0.1.0",
+  "license": "MIT",
+  "files": [
+    "bin/cg",
+    "LICENSE"
+  ],
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  }
+}

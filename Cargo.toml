@@ -1,0 +1,25 @@
+[package]
+name = "cg"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT"
+description = "Wait for one GitHub repository event"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+graphql_client = "0.16"
+humantime = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sea-orm = { version = "2.0", default-features = false, features = ["macros", "runtime-tokio", "sqlx-sqlite"] }
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio = { version = "1", features = ["io-util", "process", "rt", "macros", "time"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "deny"

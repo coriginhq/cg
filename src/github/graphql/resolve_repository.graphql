@@ -1,0 +1,8 @@
+query ResolveRepository($owner: String!, $name: String!, $number: Int!, $includeHead: Boolean!) {
+  repository(owner: $owner, name: $name) {
+    id
+    nameWithOwner
+    pullRequest(number: $number) @include(if: $includeHead) { id number headRefOid }
+  }
+  rateLimit { cost remaining }
+}

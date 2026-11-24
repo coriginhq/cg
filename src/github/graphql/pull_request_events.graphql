@@ -1,0 +1,322 @@
+fragment GithubActorFields on Actor {
+  __typename
+  id: url
+  login
+  url
+}
+
+fragment GithubRepositoryFields on Repository {
+  id
+  nameWithOwner
+}
+
+fragment GithubPullRequestFields on PullRequest {
+  id
+  number
+  title
+  body
+  state
+  isDraft
+  author {
+    ...GithubActorFields
+  }
+  headCommit: commits(last: 1) { nodes { commit { author { user { ...GithubActorFields } } } } }
+  assignees(first: 100) {
+    nodes {
+      ...GithubActorFields
+    }
+  }
+  labels(first: 100) {
+    nodes {
+      name
+    }
+  }
+  repository {
+    ...GithubRepositoryFields
+  }
+  baseRepository {
+    ...GithubRepositoryFields
+  }
+  baseRefName
+  baseRefOid
+  headRepository {
+    ...GithubRepositoryFields
+  }
+  headRefName
+  headRefOid
+  reviewDecision
+  mergeStateStatus
+  createdAt
+  updatedAt
+  url
+}
+
+fragment GithubCommentFields on IssueComment {
+  id
+  author {
+    ...GithubActorFields
+  }
+  editor {
+    ...GithubActorFields
+  }
+  body
+  createdAt
+  lastEditedAt
+  updatedAt
+  url
+}
+
+fragment GithubReviewFields on PullRequestReview {
+  id
+  author {
+    ...GithubActorFields
+  }
+  editor {
+    ...GithubActorFields
+  }
+  body
+  state
+  commit {
+    oid
+  }
+  submittedAt
+  lastEditedAt
+  url
+}
+
+fragment GithubTimelineFields on PullRequestTimelineItemsConnection {
+  nodes {
+    __typename
+    ... on IssueComment {
+      ...GithubCommentFields
+    }
+    ... on PullRequestReview {
+      ...GithubReviewFields
+    }
+    ... on AssignedEvent {
+      id
+      actor { ...GithubActorFields }
+      createdAt
+    }
+    ... on BaseRefChangedEvent {
+      id
+      actor { ...GithubActorFields }
+      createdAt
+    }
+    ... on ClosedEvent {
+      id
+      actor { ...GithubActorFields }
+      createdAt
+    }
+    ... on ConvertToDraftEvent {
+      id
+      actor { ...GithubActorFields }
+      createdAt
+    }
+    ... on LabeledEvent {
+      id
+      actor { ...GithubActorFields }
+      createdAt
+    }
+    ... on MergedEvent {
+      id
+      actor { ...GithubActorFields }
+      createdAt
+    }
+    ... on ReadyForReviewEvent {
+      id
+      actor { ...GithubActorFields }
+      createdAt
+    }
+    ... on RenamedTitleEvent {
+      id
+      actor { ...GithubActorFields }
+      createdAt
+    }
+    ... on ReopenedEvent {
+      id
+      actor { ...GithubActorFields }
+      createdAt
+    }
+    ... on ReviewDismissedEvent {
+      id
+      actor { ...GithubActorFields }
+      createdAt
+      review { ...GithubReviewFields }
+    }
+    ... on UnassignedEvent {
+      id
+      actor { ...GithubActorFields }
+      createdAt
+    }
+    ... on UnlabeledEvent {
+      id
+      actor { ...GithubActorFields }
+      createdAt
+    }
+  }
+  pageInfo {
+    hasPreviousPage
+    startCursor
+  }
+}
+
+fragment GithubChecksFields on StatusCheckRollupContextConnection {
+  totalCount
+  checkRunCountsByState { count state }
+  statusContextCountsByState { count state }
+  nodes {
+    __typename
+    ... on CheckRun {
+      id
+      name
+      status
+      conclusion
+      detailsUrl
+      startedAt
+      completedAt
+      url
+      checkSuite {
+        app {
+          id
+          name
+          url
+        }
+        creator {
+          ...GithubActorFields
+        }
+      }
+    }
+    ... on StatusContext {
+      id
+      context
+      state
+      creator {
+        ...GithubActorFields
+      }
+      targetUrl
+      createdAt
+      updatedAt
+    }
+  }
+  pageInfo {
+    hasPreviousPage
+    startCursor
+  }
+}
+
+fragment GithubEventConnections on PullRequest {
+  timelineItems(
+    last: 100
+    before: $timelineCursor
+    itemTypes: [
+      ASSIGNED_EVENT
+      BASE_REF_CHANGED_EVENT
+      CLOSED_EVENT
+      CONVERT_TO_DRAFT_EVENT
+      ISSUE_COMMENT
+      LABELED_EVENT
+      MERGED_EVENT
+      PULL_REQUEST_REVIEW
+      READY_FOR_REVIEW_EVENT
+      RENAMED_TITLE_EVENT
+      REOPENED_EVENT
+      REVIEW_DISMISSED_EVENT
+      UNASSIGNED_EVENT
+      UNLABELED_EVENT
+    ]
+  ) @include(if: $includeTimeline) {
+    ...GithubTimelineFields
+  }
+  statusCheckRollup @include(if: $includeChecks) {
+    state
+    contexts(last: 100, before: $checksCursor) {
+      ...GithubChecksFields
+    }
+  }
+}
+
+fragment GithubReviewCommentFields on PullRequestReviewComment {
+  id
+  author { ...GithubActorFields }
+  editor { ...GithubActorFields }
+  body
+  createdAt
+  lastEditedAt
+  updatedAt
+  url
+  path
+  line
+  originalLine
+}
+
+fragment GithubThreadFields on PullRequestReviewThread {
+  id
+  comments(last: 100, before: $commentCursor) {
+    totalCount
+    nodes { ...GithubReviewCommentFields }
+    pageInfo { hasPreviousPage startCursor }
+  }
+}
+
+fragment GithubPullRequestEvents on PullRequest {
+  ...GithubPullRequestFields
+  ...GithubEventConnections
+  activityTimeline: timelineItems(last: 1, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW]) {
+    totalCount
+    updatedAt
+    nodes {
+      __typename
+      ... on IssueComment { id updatedAt }
+      ... on PullRequestReview { id state submittedAt lastEditedAt }
+    }
+  }
+  reviewThreads(last: 100, before: $threadCursor) {
+    totalCount
+    nodes { ...GithubThreadFields }
+    pageInfo { hasPreviousPage startCursor }
+  }
+}
+
+query PullRequestSnapshot($pullRequestIds: [ID!]!, $timelineCursor: String, $checksCursor: String, $threadCursor: String, $commentCursor: String, $includeTimeline: Boolean!, $includeChecks: Boolean!) {
+  rateLimit { cost remaining }
+  nodes(ids: $pullRequestIds) { __typename ... on PullRequest { ...GithubPullRequestEvents } }
+}
+
+query PullRequestEvents(
+  $pullRequestId: ID!
+  $timelineCursor: String
+  $checksCursor: String
+  $includeTimeline: Boolean!
+  $includeChecks: Boolean!
+) {
+  rateLimit { cost remaining }
+  node(id: $pullRequestId) {
+    __typename
+    ... on PullRequest {
+      id
+      number
+      headRefOid
+      ...GithubEventConnections
+    }
+  }
+}
+
+query ReviewThreads($pullRequestId: ID!, $threadCursor: String, $commentCursor: String) {
+  rateLimit { cost remaining }
+  node(id: $pullRequestId) {
+    __typename
+    ... on PullRequest {
+      id
+      reviewThreads(last: 100, before: $threadCursor) {
+        nodes { ...GithubThreadFields }
+        pageInfo { hasPreviousPage startCursor }
+      }
+    }
+  }
+}
+
+query ReviewComments($threadId: ID!, $commentCursor: String) {
+  rateLimit { cost remaining }
+  node(id: $threadId) { __typename ... on PullRequestReviewThread { ...GithubThreadFields } }
+}

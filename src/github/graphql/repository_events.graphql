@@ -1,0 +1,64 @@
+fragment GithubRepositoryFields on Repository { id nameWithOwner }
+
+fragment GithubSnapshotFields on PullRequest {
+  id
+  number
+  headRefOid
+  updatedAt
+  repository { ...GithubRepositoryFields }
+  timelineItems(last: 1, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW]) {
+    totalCount
+    updatedAt
+    nodes {
+      __typename
+      ... on IssueComment { id updatedAt }
+      ... on PullRequestReview { id state submittedAt lastEditedAt }
+    }
+  }
+  reviewThreads(last: 1) {
+    totalCount
+    nodes {
+      comments(last: 1) { totalCount nodes { id updatedAt } }
+    }
+  }
+  statusCheckRollup {
+    state
+    contexts(last: 1) {
+      totalCount
+      checkRunCountsByState { count state }
+      statusContextCountsByState { count state }
+      nodes {
+        __typename
+        ... on CheckRun { id name status startedAt completedAt conclusion }
+        ... on StatusContext { id state updatedAt }
+      }
+    }
+  }
+}
+
+query RepositoryEvents($searchQuery: String!, $endCursor: String, $includeSearch: Boolean!, $replayQuery: String!, $replayCursor: String, $includeReplay: Boolean!, $pullRequestIds: [ID!]!, $includePullRequest: Boolean!, $repositoryId: ID!, $includeRecent: Boolean!) {
+  rateLimit { cost remaining }
+  selected: nodes(ids: $pullRequestIds) @include(if: $includePullRequest) {
+    __typename
+    ... on PullRequest { ...GithubSnapshotFields }
+  }
+  repository: node(id: $repositoryId) @include(if: $includeRecent) {
+    __typename
+    ... on Repository {
+      pullRequests(first: 5, orderBy: {field: CREATED_AT, direction: DESC}) {
+        nodes { ...GithubSnapshotFields }
+      }
+    }
+  }
+  search(query: $searchQuery, type: ISSUE, first: 10, after: $endCursor) @include(if: $includeSearch) {
+    issueCount
+    nodes { __typename ... on PullRequest { ...GithubSnapshotFields } }
+    pageInfo { hasNextPage endCursor }
+  }
+  replay: search(query: $replayQuery, type: ISSUE, first: 10, after: $replayCursor) @include(if: $includeReplay) {
+    issueCount
+    nodes { __typename ... on PullRequest { ...GithubSnapshotFields } }
+    pageInfo { hasNextPage endCursor }
+  }
+}
+

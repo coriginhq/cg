@@ -1,0 +1,8 @@
+/target/
+/.cargo-home/
+/node_modules/
+/npm/**/node_modules/
+/npm/*/bin/cg
+/npm/*/LICENSE
+/npm/cg/README.md
+*.tgz

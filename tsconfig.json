@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "module": "NodeNext",
+    "target": "ES2022",
+    "strict": true,
+    "types": ["node"],
+    "rootDir": "npm",
+    "outDir": "target/npm"
+  },
+  "include": ["npm/**/*.ts"]
+}
