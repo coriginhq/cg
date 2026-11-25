@@ -1,4 +1,4 @@
-//! GitHub event envelope ported from the Corigin chat API event schemas.
+//! Event envelope for GitHub activity.
 //! Payloads retain the original provider references and resource identities.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

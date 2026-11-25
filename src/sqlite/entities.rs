@@ -1,4 +1,4 @@
-//! Event storage and identities ported from corigin-chat-sqlite.
+//! SQLite entities for event storage and identities.
 pub mod repository_event {
     use sea_orm::entity::prelude::*;
 

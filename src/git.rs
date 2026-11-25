@@ -1,4 +1,4 @@
-//! Checkout discovery ported from corigin-chat-git; remote selection belongs to gh.
+//! Checkout discovery. GitHub CLI selects the remote.
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use thiserror::Error;

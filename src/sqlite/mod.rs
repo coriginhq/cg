@@ -1,4 +1,4 @@
-//! Repository-scoped port of the chat SQLite event log, identities, and checkpoint.
+//! SQLite event log, identities, and repository checkpoints.
 mod entities;
 
 use std::collections::HashMap;
@@ -485,7 +485,7 @@ impl Import {
     }
 }
 
-// Canonical provider-object -> UUIDv7 mapping from corigin-chat-sqlite.
+// Maps provider objects to stable UUIDv7 identities.
 async fn resolve_resource_ids<C: ConnectionTrait>(
     connection: &C,
     resources: &[ResourceKey],

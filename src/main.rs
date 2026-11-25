@@ -205,8 +205,8 @@ async fn listen(
     }
 }
 
-/// Repository-scoped port of app-server's synchronize_github. The store owns
-/// contention, identities, append order, and the atomic checkpoint advance.
+/// Synchronizes GitHub events for one repository. The store owns contention,
+/// identities, append order, and the atomic checkpoint advance.
 async fn synchronize_github(
     store: &Store,
     github: &GithubClient,

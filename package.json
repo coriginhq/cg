@@ -1,5 +1,5 @@
 {
-  "name": "cg",
+  "name": "@corigin/cg.cli.oss",
   "private": true,
   "type": "module",
   "devDependencies": {

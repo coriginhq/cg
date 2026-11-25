@@ -34,7 +34,7 @@ Start the listener, wait for its readiness line, and then take any snapshot of c
 
 ## Reported events
 
-The event envelope and payloads are ported from Corigin's chat event model. Channel, member, and producer fields are absent. Every event has a local UUIDv7 `id`, `actor`, GitHub `origin`, `occurred_at` in Unix milliseconds, and `event: {kind, payload}`. Resource UUIDs remain stable in the local database. Origins retain GitHub object IDs, source event IDs, versions, and URLs.
+Channel, member, and producer fields are absent. Every event has a local UUIDv7 `id`, `actor`, GitHub `origin`, `occurred_at` in Unix milliseconds, and `event: {kind, payload}`. Resource UUIDs remain stable in the local database. Origins retain GitHub object IDs, source event IDs, versions, and URLs.
 
 Reported kinds are:
 
