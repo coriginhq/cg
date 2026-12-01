@@ -2,3 +2,7 @@ schemaVersion: "1"
 name: corigin-cg-cli-oss
 
 workspace: .
+
+additionalWorkspaces:
+  - path: ./.git/HEAD
+    readOnly: true
