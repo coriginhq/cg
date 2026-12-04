@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "description": "Wait for one GitHub repository event",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/coriginhq/cg.git"
+  },
   "bin": {
     "cg": "./bin/cg"
   },

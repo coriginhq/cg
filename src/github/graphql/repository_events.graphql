@@ -36,7 +36,7 @@ fragment GithubSnapshotFields on PullRequest {
   }
 }
 
-query RepositoryEvents($searchQuery: String!, $endCursor: String, $includeSearch: Boolean!, $replayQuery: String!, $replayCursor: String, $includeReplay: Boolean!, $pullRequestIds: [ID!]!, $includePullRequest: Boolean!, $repositoryId: ID!, $includeRecent: Boolean!) {
+query RepositoryEvents($searchQuery: String!, $endCursor: String, $includeSearch: Boolean!, $replayQuery: String!, $replayCursor: String, $includeReplay: Boolean!, $pullRequestIds: [ID!]!, $includePullRequest: Boolean!, $repositoryId: ID!, $includeRecent: Boolean!, $recentCount: Int!, $recentOrder: IssueOrderField!) {
   rateLimit { cost remaining }
   selected: nodes(ids: $pullRequestIds) @include(if: $includePullRequest) {
     __typename
@@ -45,7 +45,7 @@ query RepositoryEvents($searchQuery: String!, $endCursor: String, $includeSearch
   repository: node(id: $repositoryId) @include(if: $includeRecent) {
     __typename
     ... on Repository {
-      pullRequests(first: 5, orderBy: {field: CREATED_AT, direction: DESC}) {
+      pullRequests(first: $recentCount, orderBy: {field: $recentOrder, direction: DESC}) {
         nodes { ...GithubSnapshotFields }
       }
     }

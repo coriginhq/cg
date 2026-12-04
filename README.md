@@ -1,12 +1,42 @@
 # cg
 
-`cg listen` waits for activity on the GitHub repository that `gh` resolves for the current checkout. It prints one complete event as one line of JSON on stdout and exits with status 0. A coding agent can run it in the background and resume when the process exits.
+`cg` is a local GitHub event listener CLI for coding agents. An agent runs `cg listen` in the background; when GitHub activity arrives on your pull request (failing CI checks, review comments, approvals), `cg listen` prints one line of JSON on stdout and exits `0` so the agent wakes up and handles it.
+
+## Quick start
+
+Requires an already authenticated GitHub CLI (`gh auth status`) and Node.js 22+.
 
 ```sh
-cg listen [--pr <number>] [--event <kind>]... [--after <event-id>] [--timeout <duration>] [--poll-interval <duration>]
+npm install -g @corigin/cg
+cg skill setup
 ```
 
-`--pr` selects a pull request, including comments and replies in its review threads. Repeat `--event` to select several exact kinds. The filters apply together. Without filters, any reported repository event matches. There is no follow or count mode.
+`cg skill setup` installs a lightweight skill stub into detected agents (`~/.claude/skills/cg/SKILL.md` for Claude Code and `~/.agents/skills/cg/SKILL.md` for Codex / OpenCode / shared agents). The stub points the agent to `cg skill show`, so upgrading `cg` keeps the guide in sync automatically. You can also install the skill via `npx skills add coriginhq/cg`.
+
+Then prompt your agent from any GitHub repo checkout:
+
+> Use `cg` to watch PR #11 until CI is green and address review comments.
+
+## Agent skill
+
+```sh
+cg skill setup [--force]
+cg skill status
+cg skill remove
+cg skill show
+```
+
+`cg skill setup` installs or updates `cg`-managed skill stubs without overwriting user-authored files unless `--force` is passed. `cg skill status` reports installation state. `cg skill remove` removes only `cg`-managed stubs. `cg skill show` prints the full agent guide embedded in the installed binary.
+
+## Listening for events
+
+`cg listen` waits for GitHub activity or a local message in the repository that `gh` resolves for the current checkout. It prints one complete event as one line of JSON on stdout and exits with status 0. A coding agent can run it in the background and resume when the process exits.
+
+```sh
+cg listen [--pr <number>] [--event <kind>]... [--after <event-id>] [--timeout <duration>] [--poll-interval <duration>] [--as <HANDLE>]
+```
+
+`--pr` selects a pull request, including comments and replies in its review threads. Repeat `--event` to select several exact kinds. The filters apply together. Use `--as <HANDLE>` to register a handle for the lifetime of the listener. Without filters, any reported repository event matches. There is no follow or count mode.
 
 ```sh
 cg listen --pr 123 --event repository.review.submitted --event repository.check.completed --timeout 15m
@@ -14,19 +44,45 @@ cg listen --pr 123 --after 019acb74-0000-7000-8000-000000000001 --timeout 15m
 cg listen --pr 123 --poll-interval 5s
 ```
 
-Durations include `5s`, `15m`, and `1h`. Without a timeout the command waits indefinitely. `cg help`, `cg help listen`, `cg version`, `--help`, and `--version` write to stderr. Argument and runtime errors exit 1 with a message on stderr. A timeout exits 8. Stdout contains only the event line.
+Durations include `5s`, `15m`, and `1h`. Without a timeout the command waits indefinitely. `cg help`, `cg help listen`, `cg version`, `--help`, and `--version` write to stderr. Argument and runtime errors exit 1 with a message on stderr. A timeout exits 8. For `cg listen`, stdout contains only the event line.
 
 `--poll-interval` sets the minimum time between GitHub import starts for this listener. It accepts durations of `1s` or longer. By default, cg polls at `1s` intervals for the first 12 seconds after readiness and at `2s` intervals thereafter.
 
+With no `--as`, `cg listen` uses the agent launcher it detects from active session environment variables or Linux and macOS parent processes, falling back to `listener`. It appends `#<pr>` when using `--pr`, or `/<branch>` on branches other than `main` and `master`. If that handle is already active in the repository, it tries appending the current branch when the branch has yet to be added, then tries `-2`, `-3`, and so on. An explicit `--as` is registered verbatim.
+
+## Local messages
+
+```sh
+cg send "Ready for review" [--pr <number>] [--as <HANDLE>]
+```
+
+`cg send` stores a `message.created` event in the local SQLite log for the checkout's repository and prints it as one JSON line on stdout. The message goes to `#owner/repo`. Use `--pr` to associate it with a pull request so a listener for that PR can receive it. With `--as`, the actor has kind `agent` and the supplied handle. Otherwise, it has kind `local_user` and uses the saved `~/.cg/nick`, GitHub `viewer.login`, or `USER`, in that order, with `local` as the final fallback. Messages and explicit handles must contain a non-whitespace character.
+
+Use `cg listen --event message.created --as <HANDLE>` to wait for local messages.
+
+## Interactive chat
+
+```sh
+cg chat [--poll-interval <duration>] [--as <HANDLE>]
+```
+
+Open the current checkout’s channel in an interactive terminal. Chat shows local messages and GitHub activity. The nicklist starts with your handle, followed by other local chat sessions for the same repository. It also shows active listeners and recent agent message senders, which make up the footer’s agent count. Duplicate registrations get numbered display entries such as `claude` and `claude-2`.
+
+`cg chat --as <HANDLE>` overrides the local user handle for that session. Without it, chat uses the same handle defaults as `cg send`. If the handle is already active in the repository, chat tries `/<branch>`, then `-2`, `-3`, and so on. Chat uses the resulting handle in the nicklist and on messages for that session. Enter sends a local message. Use the mouse wheel to scroll three lines, Up and Down to scroll one line when the command menu is closed, and Page Up and Page Down to scroll one page. Chat holds your place as new activity arrives while you’re scrolled up. At the bottom, chat follows new activity automatically. Sending a message returns you to the bottom. Use Ctrl-C to exit.
+
+Type `/` to open the command menu, then keep typing to filter by prefix or use Up and Down to select a command. Tab or Enter on `/nick` fills in the command so you can type a handle. Submit `/nick <handle>` with Enter to update your handle in local nicklists and on subsequent messages from this chat session. Chat saves it to `~/.cg/nick` for future `cg chat` and `cg send` runs. Tab or Enter on `/names` refreshes the channel member list and shows it in a local chat timeline entry, then scrolls to the bottom. Green ● marks your handle and active chat or listen sessions. Yellow ◐ marks recent agent senders. The entry stays in the current chat session and wraps to fit narrow terminals. Tab or Enter on `/sync` synchronizes GitHub activity immediately. Esc dismisses the menu. GitHub polling uses the same default intervals as `cg listen`.
+
+When chat creates the repository’s first sync checkpoint, it imports the last 24 hours of activity from the 10 most recently updated pull requests. GitHub search starts from the new checkpoint, with its usual indexing overlap.
+
 ## Stderr
 
-Stderr carries one JSON object per log line for GitHub calls, listener readiness, reported events, and caught errors or unexpected input. The plain-text readiness line and errors also go to stderr.
+Stderr carries one JSON object per log line for GitHub calls, listener readiness, posted and reported events, and caught errors or unexpected input. The plain-text readiness line and errors also go to stderr. While chat is open, sync errors appear in its notice line.
 
 ## Starting and resuming
 
 On startup, `cg` resolves the repository, opens its store, and writes `Listening for events.` to stderr. It checks stored events before polling GitHub, subject to the shared polling interval. The first import starts at the readiness second and does not backfill earlier activity.
 
-Without `--after`, a run reports newly stored events whose GitHub occurrence time is in the readiness second or later. GitHub reports these times to the second, so activity just before readiness can qualify if it shares that second. An event that GitHub surfaces late with an earlier occurrence time is stored but does not wake a new live-only listener.
+Without `--after`, a run reports newly stored events whose occurrence time is in the readiness second or later. GitHub reports these times to the second, so activity just before readiness can qualify if it shares that second. An event that GitHub surfaces late with an earlier occurrence time is stored but does not wake a new live-only listener.
 
 With `--after`, a run returns the first matching event recorded after that ID, including one already stored. Each import appends its events oldest first, preserving GitHub's timeline order for items with the same timestamp. Cursors follow SQLite append order, so later imports can include activity with earlier timestamps. Pass the last ID received on every subsequent run, and retain it across timeouts. An unknown ID or an ID belonging to a different repository is an error.
 
@@ -34,10 +90,11 @@ Start the listener, wait for its readiness line, and then take any snapshot of c
 
 ## Reported events
 
-Channel, member, and producer fields are absent. Every event has a local UUIDv7 `id`, `actor`, GitHub `origin`, `occurred_at` in Unix milliseconds, and `event: {kind, payload}`. Resource UUIDs remain stable in the local database. Origins retain GitHub object IDs, source event IDs, versions, and URLs.
+Every event has a local UUIDv7 `id`, `actor`, `origin`, `occurred_at` in Unix milliseconds, and `event: {kind, payload}`. Resource UUIDs remain stable in the local database. GitHub origins retain object IDs, source event IDs, versions, and URLs. A local message has origin `{"kind":"local"}`. Its payload has a `content` array with one `{"kind":"text","text":"Ready for review"}` item and includes `pull_request_number` when supplied.
 
 Reported kinds are:
 
+- `message.created`
 - `repository.change_proposal.created`
 - `repository.change_proposal.updated`
 - `repository.change_proposal.closed`
@@ -153,10 +210,11 @@ Removing the database removes saved events and IDs. The next run starts from the
 `cg` runs these programs:
 
 - `git -C <current-directory> rev-parse --show-toplevel`, to establish that the current directory belongs to a checkout.
+- `git -C <checkout> --no-optional-locks status --porcelain=v1 --branch`, to display the branch and working tree status in chat.
 - `gh api graphql -F owner={owner} -F name={repo} -f query=<read-only query>`, to use `gh`'s repository resolution. `cg` does not select a remote itself.
 - `gh api graphql --input -`, with read-only GraphQL queries and variables on stdin, to read repository activity and pagination cursors.
 
-The process reads its arguments, current directory, `HOME`, and its own SQLite database. It finds `git` and `gh` on `PATH`. The child `gh` processes inherit the existing environment and use `gh`'s own configuration and login. `cg` never reads, stores, or prints a token. It does not run login commands, write to GitHub, or make network requests itself.
+The process reads its arguments, current directory, `HOME`, `USER` for local sends, and its own SQLite database. It finds `git` and `gh` on `PATH`. The child `gh` processes inherit the existing environment and use `gh`'s own configuration and login. `cg` never reads, stores, or prints a token. It does not run login commands, write to GitHub, or make network requests itself.
 
 No local content or event bodies are uploaded. The only outbound activity is the GitHub reads performed by `gh`; those requests contain queries, repository identifiers, time boundaries, and pagination cursors. There is no telemetry, analytics, account, hosted API, subscription, or Corigin login. Events remain on the machine.
 

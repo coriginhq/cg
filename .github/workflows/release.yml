@@ -1,0 +1,83 @@
+name: Release cg
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build-darwin:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: |
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+      - run: |
+          for triple in aarch64-apple-darwin x86_64-apple-darwin; do
+            mkdir -p "dist-darwin/$triple/release"
+            cp "target/$triple/release/cg" "dist-darwin/$triple/release/"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwin-binaries
+          path: dist-darwin
+
+  build-linux:
+    runs-on: ubuntu-24.04
+    container: rust:1.100.0-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross && rustup target add aarch64-unknown-linux-gnu
+      - run: cargo build --locked --release --target x86_64-unknown-linux-gnu
+      - run: cargo build --locked --release --target aarch64-unknown-linux-gnu
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+      - run: |
+          for triple in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            mkdir -p "dist-linux/$triple/release"
+            cp "target/$triple/release/cg" "dist-linux/$triple/release/"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-binaries
+          path: dist-linux
+
+  publish:
+    runs-on: ubuntu-24.04
+    needs: [build-darwin, build-linux]
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.13.1"
+      - run: |
+          npm --version
+          npm install --global pnpm@12.21.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwin-binaries
+          path: target
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-binaries
+          path: target
+      - run: chmod +x target/*/release/cg
+      - run: pnpm install --frozen-lockfile && pnpm exec tsc && node npm/prepare.ts
+      - run: |
+          for pkg in cg-darwin-arm64 cg-darwin-x64 cg-linux-arm64 cg-linux-x64 cg; do
+            name=$(node -p "require('./npm/$pkg/package.json').name")
+            version=$(node -p "require('./npm/$pkg/package.json').version")
+            if npm view "${name}@${version}" version >/dev/null 2>&1; then
+              continue
+            fi
+            npm publish "./npm/$pkg" --provenance=false --access public
+          done

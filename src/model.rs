@@ -1,4 +1,4 @@
-//! Event envelope for GitHub activity.
+//! Event envelope for GitHub activity and local messages.
 //! Payloads retain the original provider references and resource identities.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,6 +29,7 @@ pub struct Event {
 }
 
 pub const KINDS: &[&str] = &[
+    "message.created",
     "repository.change_proposal.created",
     "repository.change_proposal.updated",
     "repository.change_proposal.closed",

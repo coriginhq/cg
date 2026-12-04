@@ -1,7 +1,7 @@
 //! SQLite event log, identities, and repository checkpoints.
 mod entities;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -11,16 +11,17 @@ use crate::github::{
     GithubActivity, PullRequestHead, PullRequestState, PullRequestStates, ReplayPosition,
     ResourceIds, ResourceKey, SyncWindow,
 };
-use crate::model::Event;
+use crate::model::{Event, EventInput};
 use entities::{
     github_event_identity, github_pull_request_state, github_resource_identity,
     github_sync_checkpoint, repository_event,
 };
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectOptions, ConnectionTrait, Database,
-    DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait, QueryFilter, QueryOrder, Schema,
-    SqliteTransactionMode, TransactionOptions, TransactionTrait,
+    DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait, QueryFilter, QueryOrder,
+    QuerySelect, Schema, SqliteTransactionMode, TransactionOptions, TransactionTrait,
 };
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -30,7 +31,7 @@ pub enum Error {
     Database(#[from] DbErr),
     #[error("failed to access the cg store: {0}")]
     Io(#[from] std::io::Error),
-    #[error("failed to decode a stored event: {0}")]
+    #[error("failed to process cg store JSON: {0}")]
     Json(#[from] serde_json::Error),
     #[error("the cg database contains an invalid UUID: {0}")]
     InvalidUuid(#[from] uuid::Error),
@@ -42,6 +43,8 @@ pub enum Error {
     Translation(#[from] crate::github::CapabilityError),
     #[error("a GitHub event has no pull request reference")]
     MissingPullRequest,
+    #[error("pull request numbers must be positive")]
+    InvalidPullRequest,
 }
 
 pub struct Store {
@@ -59,32 +62,93 @@ pub struct Import {
     connection: DatabaseConnection,
     _lock: File,
     repository_id: String,
+    pub fresh: bool,
     pub window: SyncWindow,
 }
 
-pub struct PullRequestRegistration {
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ListenerInfo {
+    pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    pub pull_request_id: Option<String>,
+    pub pull_request_number: Option<u64>,
+    pub started_at: u64,
+}
+
+pub struct ListenerRegistration {
+    id: Uuid,
     path: PathBuf,
     _lock: File,
 }
 
-impl Drop for PullRequestRegistration {
+impl ListenerRegistration {
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+}
+
+impl Drop for ListenerRegistration {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
 }
 
+fn listener_scan_lock(directory: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(".scan.lock"))
+}
+
 impl Store {
-    pub fn register_pull_request(
+    pub fn replace_listener(
         &self,
         repository_id: &str,
-        pull_request_id: &str,
-    ) -> Result<PullRequestRegistration, Error> {
+        registration: &mut ListenerRegistration,
+        info: &ListenerInfo,
+        before_replace: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<(), Error> {
+        let directory = self
+            .directory
+            .join(repository_file_name("listeners-", repository_id));
+        let lock = listener_scan_lock(&directory)?;
+        lock.lock()?;
+        let replacement = Self::publish_listener(&directory, info)?;
+        before_replace()?;
+        *registration = replacement;
+        Ok(())
+    }
+
+    pub fn register_listener(
+        &self,
+        repository_id: &str,
+        info: impl FnOnce(&BTreeSet<String>) -> ListenerInfo,
+    ) -> Result<ListenerRegistration, Error> {
         let directory = self
             .directory
             .join(repository_file_name("listeners-", repository_id));
         std::fs::create_dir_all(&directory)?;
-        // Publish the registration only once it is locked and contains the PR ID.
-        let name = Uuid::now_v7().to_string();
+        // Choose and publish the handle under the same lock as other registrations.
+        let lock = listener_scan_lock(&directory)?;
+        lock.lock()?;
+        let handles = Self::scan_listeners(&directory)?
+            .into_iter()
+            .filter_map(|(_, info)| info.handle)
+            .collect();
+        Self::publish_listener(&directory, &info(&handles))
+    }
+
+    fn publish_listener(
+        directory: &Path,
+        info: &ListenerInfo,
+    ) -> Result<ListenerRegistration, Error> {
+        // Publish the registration only once it is locked and fully written.
+        let contents = serde_json::to_vec(info)?;
+        let id = Uuid::now_v7();
+        let name = id.to_string();
         let pending = directory.join(format!(".{name}"));
         let mut lock = OpenOptions::new()
             .read(true)
@@ -94,36 +158,60 @@ impl Store {
         let path = directory.join(name);
         let result = (|| -> std::io::Result<()> {
             lock.lock()?;
-            std::io::Write::write_all(&mut lock, pull_request_id.as_bytes())?;
+            std::io::Write::write_all(&mut lock, &contents)?;
             std::fs::rename(&pending, &path)
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(&pending);
         }
         result?;
-        Ok(PullRequestRegistration { path, _lock: lock })
+        Ok(ListenerRegistration {
+            id,
+            path,
+            _lock: lock,
+        })
     }
 
     pub fn active_pull_requests(&self, repository_id: &str) -> Result<Vec<String>, Error> {
+        let mut ids: Vec<_> = self
+            .active_listeners(repository_id)?
+            .into_iter()
+            .filter_map(|(_, info)| info.pull_request_id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
+    }
+
+    pub fn active_listeners(
+        &self,
+        repository_id: &str,
+    ) -> Result<Vec<(Uuid, ListenerInfo)>, Error> {
         let directory = self
             .directory
             .join(repository_file_name("listeners-", repository_id));
-        let entries = match std::fs::read_dir(directory) {
-            Ok(entries) => entries,
+        // A scan must see either the old registration or its replacement.
+        let lock = match listener_scan_lock(&directory) {
+            Ok(lock) => lock,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error.into()),
         };
-        let mut ids = Vec::new();
+        lock.lock_shared()?;
+        Self::scan_listeners(&directory)
+    }
+
+    fn scan_listeners(directory: &Path) -> Result<Vec<(Uuid, ListenerInfo)>, Error> {
+        let entries = std::fs::read_dir(directory)?;
+        let mut listeners = Vec::new();
         for entry in entries {
             let entry = entry?;
-            if entry
+            let Some(id) = entry
                 .file_name()
                 .to_str()
                 .and_then(|name| Uuid::parse_str(name).ok())
-                .is_none()
-            {
+            else {
                 continue;
-            }
+            };
             let mut file = match OpenOptions::new().read(true).write(true).open(entry.path()) {
                 Ok(file) => file,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -134,16 +222,26 @@ impl Store {
                     let _ = std::fs::remove_file(entry.path());
                 }
                 Err(TryLockError::WouldBlock) => {
-                    let mut id = String::new();
-                    std::io::Read::read_to_string(&mut file, &mut id)?;
-                    ids.push(id);
+                    let mut contents = String::new();
+                    std::io::Read::read_to_string(&mut file, &mut contents)?;
+                    let info = if contents.trim_start().starts_with('{') {
+                        serde_json::from_str(&contents)?
+                    } else {
+                        // Older listeners stored only the GitHub pull request ID.
+                        ListenerInfo {
+                            handle: None,
+                            kind: None,
+                            pull_request_id: Some(contents),
+                            pull_request_number: None,
+                            started_at: 0,
+                        }
+                    };
+                    listeners.push((id, info));
                 }
                 Err(TryLockError::Error(error)) => return Err(error.into()),
             }
         }
-        ids.sort_unstable();
-        ids.dedup();
-        Ok(ids)
+        Ok(listeners)
     }
 
     pub async fn open(path: &Path) -> Result<Self, Error> {
@@ -241,11 +339,11 @@ impl Store {
             Err(error) => return Err(error.into()),
         };
         let now = encode_millis(now)?;
-        let mut checkpoint = if let Some(row) =
-            github_sync_checkpoint::Entity::find_by_id(repository_id)
-                .one(&transaction)
-                .await?
-        {
+        let checkpoint = github_sync_checkpoint::Entity::find_by_id(repository_id)
+            .one(&transaction)
+            .await?;
+        let fresh = checkpoint.is_none();
+        let mut checkpoint = if let Some(row) = checkpoint {
             row
         } else {
             let first_seen = encode_millis(first_seen)?;
@@ -277,6 +375,7 @@ impl Store {
             connection: self.connection.clone(),
             _lock: lock,
             repository_id: repository_id.to_owned(),
+            fresh,
             window: SyncWindow {
                 first_seen_millis: decode_millis(checkpoint.first_seen_millis)?,
                 checkpoint_millis: decode_millis(checkpoint.through_millis)?,
@@ -319,6 +418,61 @@ impl Store {
             .await?
             .map(|row| row.ordinal)
             .ok_or(Error::MissingEvent(id))
+    }
+
+    pub async fn append_local_event(
+        &self,
+        repository_id: &str,
+        pr: Option<u64>,
+        input: EventInput,
+    ) -> Result<Event, Error> {
+        if pr == Some(0) {
+            return Err(Error::InvalidPullRequest);
+        }
+        // Keep the existing non-null column. Zero denotes a repository-wide event.
+        let number = encode_millis(pr.unwrap_or(0))?;
+        let event = Event {
+            id: Uuid::now_v7(),
+            input,
+        };
+        let transaction = immediate_with_retry(&self.connection).await?;
+        let ordinal = latest_ordinal(&transaction, repository_id)
+            .await?
+            .checked_add(1)
+            .ok_or(Error::Overflow)?;
+        insert_event(&transaction, repository_id, ordinal, number, &event).await?;
+        transaction.commit().await?;
+        Ok(event)
+    }
+
+    pub async fn recent_events(
+        &self,
+        repository_id: &str,
+        limit: u64,
+    ) -> Result<Vec<(i64, Event)>, Error> {
+        let rows = repository_event::Entity::find()
+            .filter(repository_event::Column::RepositoryId.eq(repository_id))
+            .order_by_desc(repository_event::Column::Ordinal)
+            .limit(limit.min(i64::MAX as u64))
+            .all(&self.connection)
+            .await?;
+        rows.into_iter().rev().map(decode_event).collect()
+    }
+
+    pub async fn list_after(
+        &self,
+        repository_id: &str,
+        ordinal: i64,
+        limit: u64,
+    ) -> Result<Vec<(i64, Event)>, Error> {
+        let rows = repository_event::Entity::find()
+            .filter(repository_event::Column::RepositoryId.eq(repository_id))
+            .filter(repository_event::Column::Ordinal.gt(ordinal))
+            .order_by_asc(repository_event::Column::Ordinal)
+            .limit(limit.min(i64::MAX as u64))
+            .all(&self.connection)
+            .await?;
+        rows.into_iter().map(decode_event).collect()
     }
 
     pub async fn first_after(
@@ -371,15 +525,7 @@ impl Import {
     }
 
     pub async fn finish(&self, mut activity: GithubActivity) -> Result<(), Error> {
-        let transaction = loop {
-            match immediate(&self.connection).await {
-                Ok(transaction) => break transaction,
-                Err(error) if is_busy(&error) => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                Err(error) => return Err(error.into()),
-            }
-        };
+        let transaction = immediate_with_retry(&self.connection).await?;
         // A listener can seed its head and become ready while this import is fetching.
         if !activity.states.is_empty() {
             let seeded = github_pull_request_state::Entity::find()
@@ -425,22 +571,19 @@ impl Import {
                 .or_else(|| payload.pointer("/target/change_proposal/number"))
                 .or_else(|| payload.pointer("/target/review_thread/change_proposal/number"))
                 .and_then(serde_json::Value::as_u64)
+                .filter(|number| *number > 0)
                 .ok_or(Error::MissingPullRequest)?;
-            let occurrence = encode_millis(event.input.occurred_at)?;
             let output = Event {
                 id: event_id,
                 input: event.input,
             };
-            repository_event::ActiveModel {
-                repository_id: Set(self.repository_id.clone()),
-                event_id: Set(event_id.to_string()),
-                ordinal: Set(ordinal),
-                event_kind: Set(event.event_kind),
-                pull_request_number: Set(encode_millis(pr)?),
-                occurred_at: Set(occurrence),
-                event: Set(serde_json::to_string(&output)?),
-            }
-            .insert(&transaction)
+            insert_event(
+                &transaction,
+                &self.repository_id,
+                ordinal,
+                encode_millis(pr)?,
+                &output,
+            )
             .await?;
         }
         if activity.searched {
@@ -530,6 +673,44 @@ async fn latest_ordinal<C: ConnectionTrait>(
         .one(connection)
         .await?
         .map_or(0, |row| row.ordinal))
+}
+
+fn decode_event(row: repository_event::Model) -> Result<(i64, Event), Error> {
+    Ok((row.ordinal, serde_json::from_str(&row.event)?))
+}
+
+async fn insert_event(
+    transaction: &DatabaseTransaction,
+    repository_id: &str,
+    ordinal: i64,
+    pull_request_number: i64,
+    event: &Event,
+) -> Result<(), Error> {
+    repository_event::ActiveModel {
+        repository_id: Set(repository_id.to_owned()),
+        event_id: Set(event.id.to_string()),
+        ordinal: Set(ordinal),
+        event_kind: Set(event.input.event.kind.clone()),
+        pull_request_number: Set(pull_request_number),
+        occurred_at: Set(encode_millis(event.input.occurred_at)?),
+        event: Set(serde_json::to_string(event)?),
+    }
+    .insert(transaction)
+    .await?;
+    Ok(())
+}
+
+async fn immediate_with_retry(
+    connection: &DatabaseConnection,
+) -> Result<DatabaseTransaction, DbErr> {
+    loop {
+        match immediate(connection).await {
+            Err(error) if is_busy(&error) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 async fn immediate(connection: &DatabaseConnection) -> Result<DatabaseTransaction, DbErr> {

@@ -4,5 +4,6 @@ query ResolveRepository($owner: String!, $name: String!, $number: Int!, $include
     nameWithOwner
     pullRequest(number: $number) @include(if: $includeHead) { id number headRefOid }
   }
+  viewer { login }
   rateLimit { cost remaining }
 }

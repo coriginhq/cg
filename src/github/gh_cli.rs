@@ -3,6 +3,7 @@ use std::process::{ExitStatus, Output, Stdio};
 use std::time::Instant;
 
 use graphql_client::{GraphQLQuery, Response};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -15,6 +16,13 @@ const GENERIC_QUERY_ERROR: &str = "Something went wrong while executing your que
 pub struct ResolvedRepository {
     pub id: String,
     pub name_with_owner: String,
+    pub viewer_login: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RepositoryResolution {
+    repository: Option<crate::github::graphql::resolve_repository::ResolveRepositoryRepository>,
+    viewer: Option<crate::github::graphql::resolve_repository::ResolveRepositoryViewer>,
 }
 
 pub struct PullRequestHead {
@@ -96,7 +104,7 @@ impl GhCli {
             &format!("number={}", number.unwrap_or(1)),
         ]);
         query(command, None, "ResolveRepository", |response| {
-            let response: Response<crate::github::graphql::resolve_repository::ResponseData> =
+            let response: Response<RepositoryResolution> =
                 serde_json::from_slice(response).map_err(Error::DecodeResponse)?;
             if let Some(errors) = response.errors.filter(|errors| !errors.is_empty()) {
                 return Err(Error::GraphQl(
@@ -107,15 +115,13 @@ impl GhCli {
                         .join("; "),
                 ));
             }
-            let repo = response
-                .data
-                .ok_or(Error::MissingData)?
-                .repository
-                .ok_or(Error::MissingRepository)?;
+            let data = response.data.ok_or(Error::MissingData)?;
+            let repo = data.repository.ok_or(Error::MissingRepository)?;
             Ok((
                 ResolvedRepository {
                     id: repo.id,
                     name_with_owner: repo.name_with_owner,
+                    viewer_login: data.viewer.map(|viewer| viewer.login),
                 },
                 repo.pull_request.map(|pr| PullRequestHead {
                     id: pr.id,

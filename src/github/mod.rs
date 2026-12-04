@@ -59,6 +59,12 @@ pub struct SyncWindow {
     pub replay: ReplayPosition,
 }
 
+pub enum EventFetch {
+    Direct,
+    Backfill,
+    Search,
+}
+
 pub struct GithubActivity {
     pull_requests: Vec<GithubPullRequestEvents>,
     pub states: PullRequestStates,
@@ -127,8 +133,12 @@ impl GithubClient {
         pull_request_ids: &[String],
         window: SyncWindow,
         mut states: PullRequestStates,
-        include_search: bool,
+        fetch: EventFetch,
     ) -> Result<GithubActivity, CapabilityError> {
+        use graphql::repository_events::IssueOrderField::{CREATED_AT, UPDATED_AT};
+
+        let include_search = matches!(fetch, EventFetch::Search);
+        let backfill = matches!(fetch, EventFetch::Backfill);
         let (owner, name) = repository_name(name_with_owner)?;
         let start = timestamp(window.first_seen_millis)?;
         let checkpoint = timestamp(window.checkpoint_millis)?;
@@ -169,6 +179,8 @@ impl GithubClient {
                         include_pull_request: include_replay && !pull_request_ids.is_empty(),
                         repository_id: repository_id.to_owned(),
                         include_recent: include_replay && !include_search,
+                        recent_count: if backfill { 10 } else { 5 },
+                        recent_order: if backfill { UPDATED_AT } else { CREATED_AT },
                     },
                 )
                 .await?;

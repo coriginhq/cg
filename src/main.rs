@@ -1,7 +1,26 @@
+mod chat;
 mod git;
 mod github;
-mod log;
+#[path = "log.rs"]
+mod stderr_log;
+mod log {
+    // Provider logs would overwrite the TUI while it owns the terminal.
+    pub(crate) fn record(message: &'static str, fields: serde_json::Value) {
+        if !super::chat::terminal_active() {
+            super::stderr_log::record(message, fields);
+        }
+    }
+
+    pub(crate) fn caught(operation: &str, error: &dyn std::fmt::Display) {
+        if !super::chat::terminal_active() {
+            super::stderr_log::caught(operation, error);
+        }
+    }
+}
+mod launcher;
 mod model;
+mod nick;
+mod skill;
 mod sqlite;
 
 use std::io::{self, Write};
@@ -9,8 +28,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::github::{GhCli, GithubClient, ResolvedRepository};
-use crate::sqlite::{ImportState, Store};
+use crate::github::{EventFetch, GhCli, GithubClient, ResolvedRepository};
+use crate::model::{DomainEvent, Event, EventInput};
+use crate::sqlite::{ImportState, ListenerInfo, Store};
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use uuid::Uuid;
@@ -49,6 +69,34 @@ enum Command {
         /// Set the GitHub poll interval (minimum 1s, default 1s for 12s then 2s).
         #[arg(long, value_name = "DURATION", value_parser = parse_poll_interval)]
         poll_interval: Option<u64>,
+        /// Register the listener with this handle.
+        #[arg(long = "as", value_name = "HANDLE", value_parser = parse_handle)]
+        handle: Option<String>,
+    },
+    /// Post a local channel message and print its event as JSON.
+    Send {
+        #[arg(value_parser = parse_message)]
+        message: String,
+        /// Associate the message with a pull request.
+        #[arg(long, value_parser = parse_pr)]
+        pr: Option<u64>,
+        /// Post as an agent with this handle.
+        #[arg(long = "as", value_name = "HANDLE", value_parser = parse_handle)]
+        handle: Option<String>,
+    },
+    /// Open an interactive repository chat.
+    Chat {
+        /// Set the GitHub poll interval (minimum 1s, default 1s for 12s then 2s).
+        #[arg(long, value_name = "DURATION", value_parser = parse_poll_interval)]
+        poll_interval: Option<u64>,
+        /// Use this local user handle for this chat.
+        #[arg(long = "as", value_name = "HANDLE", value_parser = parse_handle)]
+        handle: Option<String>,
+    },
+    /// Set up or inspect the cg skill for coding agents.
+    Skill {
+        #[command(subcommand)]
+        command: skill::SkillCommand,
     },
     /// Print the version.
     Version,
@@ -68,10 +116,10 @@ async fn main() -> ExitCode {
             return ExitCode::from(code);
         }
     };
-    match cli.command {
+    let (operation, result) = match cli.command {
         Command::Version => {
             eprintln!("cg {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
+            return ExitCode::SUCCESS;
         }
         Command::Listen {
             pr,
@@ -79,8 +127,9 @@ async fn main() -> ExitCode {
             after,
             timeout,
             poll_interval,
+            handle,
         } => {
-            let future = listen(pr, &event, after, poll_interval);
+            let future = listen(pr, &event, after, poll_interval, handle);
             let result = if let Some(timeout) = timeout {
                 match tokio::time::timeout(timeout, future).await {
                     Ok(result) => result,
@@ -92,16 +141,101 @@ async fn main() -> ExitCode {
             } else {
                 future.await
             };
-            match result {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    log::caught("listen", &error);
-                    eprintln!("cg: {error}");
-                    ExitCode::FAILURE
-                }
-            }
+            ("listen", result)
+        }
+        Command::Chat {
+            poll_interval,
+            handle,
+        } => ("chat", chat::run(poll_interval, handle).await),
+        Command::Send {
+            message,
+            pr,
+            handle,
+        } => ("send", send(message, pr, handle).await),
+        Command::Skill { command } => ("skill", skill::run(command).map_err(Error::from)),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            log::caught(operation, &error);
+            eprintln!("cg: {error}");
+            ExitCode::FAILURE
         }
     }
+}
+
+async fn send(message: String, pr: Option<u64>, handle: Option<String>) -> Result<(), Error> {
+    require_checkout().await?;
+    let (repository, _) = GhCli::new().current_repository(None).await?;
+    let store = open_store().await?;
+    let actor = match handle {
+        Some(handle) => json!({ "kind": "agent", "handle": handle }),
+        None => local_actor(&nick::resolve(repository.viewer_login.as_deref())),
+    };
+    let event = append_message(&store, &repository.id, message, pr, actor).await?;
+    log::record(
+        "event.posted",
+        json!({ "eventId": event.id, "eventKind": event.input.event.kind, "pr": pr }),
+    );
+    write_event(&event)
+}
+
+fn local_actor(handle: &str) -> serde_json::Value {
+    json!({ "kind": "local_user", "handle": handle })
+}
+
+async fn append_message(
+    store: &Store,
+    repository_id: &str,
+    message: String,
+    pr: Option<u64>,
+    actor: serde_json::Value,
+) -> Result<Event, Error> {
+    let mut payload = json!({ "content": [{ "kind": "text", "text": message }] });
+    if let Some(number) = pr {
+        payload["pull_request_number"] = json!(number);
+    }
+    let input = EventInput {
+        actor,
+        origin: json!({ "kind": "local" }),
+        occurred_at: now_millis()?,
+        event: DomainEvent {
+            kind: "message.created".to_owned(),
+            payload,
+        },
+    };
+    Ok(store.append_local_event(repository_id, pr, input).await?)
+}
+
+async fn require_checkout() -> Result<PathBuf, Error> {
+    let directory = std::env::current_dir()?;
+    Ok(crate::git::repository_root(&directory)
+        .await?
+        .ok_or("not a Git checkout")?)
+}
+
+async fn open_store() -> Result<Store, Error> {
+    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+    let path = PathBuf::from(home).join(".cg/store.sqlite3");
+    loop {
+        match Store::open(&path).await {
+            Ok(store) => return Ok(store),
+            Err(crate::sqlite::Error::Database(error)) if crate::sqlite::is_busy(&error) => {
+                log::caught("openStore", &error);
+                tokio::time::sleep(STORE_READ_INTERVAL).await;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn write_event(event: &Event) -> Result<(), Error> {
+    let line = serde_json::to_vec(event)?;
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(&line)?;
+    stdout.write_all(b"\n")?;
+    stdout.flush()?;
+    Ok(())
 }
 
 async fn listen(
@@ -109,24 +243,11 @@ async fn listen(
     kinds: &[String],
     after: Option<Uuid>,
     poll_interval: Option<u64>,
+    handle: Option<String>,
 ) -> Result<(), Error> {
-    let directory = std::env::current_dir()?;
-    crate::git::repository_root(&directory)
-        .await?
-        .ok_or("not a Git checkout")?;
+    let root = require_checkout().await?;
     let (repository, head) = GhCli::new().current_repository(pr).await?;
-    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-    let path = PathBuf::from(home).join(".cg/store.sqlite3");
-    let store = loop {
-        match Store::open(&path).await {
-            Ok(store) => break store,
-            Err(crate::sqlite::Error::Database(error)) if crate::sqlite::is_busy(&error) => {
-                log::caught("openStore", &error);
-                tokio::time::sleep(STORE_READ_INTERVAL).await;
-            }
-            Err(error) => return Err(error.into()),
-        }
-    };
+    let store = open_store().await?;
     let github = GithubClient::new();
     // Validate an explicit cursor before a network import; never silently reset it.
     let explicit_cursor = match after {
@@ -149,13 +270,30 @@ async fn listen(
         Some(cursor) => cursor,
         None => store.latest_ordinal(&repository.id).await?,
     };
+    let (launcher, branch) = if handle.is_none() {
+        (launcher::detect(), git::current_branch(&root).await)
+    } else {
+        (None, None)
+    };
     // GitHub reports event times at second precision.
-    let first_seen = now_millis()? / 1_000 * 1_000;
+    let started_at = now_millis()?;
+    let first_seen = started_at / 1_000 * 1_000;
     let occurred_since = after.is_none().then_some(first_seen);
-    let _registration = head
-        .as_ref()
-        .map(|head| store.register_pull_request(&repository.id, &head.id))
-        .transpose()?;
+    let _registration = store.register_listener(&repository.id, |reserved| ListenerInfo {
+        handle: Some(handle.unwrap_or_else(|| {
+            nick::disambiguate(
+                launcher.unwrap_or("listener"),
+                pr,
+                branch.as_deref(),
+                true,
+                reserved,
+            )
+        })),
+        kind: None,
+        pull_request_id: head.as_ref().map(|head| head.id.clone()),
+        pull_request_number: pr,
+        started_at,
+    })?;
     let ready_at = Instant::now();
     eprintln!("Listening for events.");
     log::record(
@@ -172,11 +310,7 @@ async fn listen(
             .first_after(&repository.id, cursor, pr, kinds, occurred_since)
             .await?
         {
-            let line = serde_json::to_vec(&event)?;
-            let mut stdout = io::stdout().lock();
-            stdout.write_all(&line)?;
-            stdout.write_all(b"\n")?;
-            stdout.flush()?;
+            write_event(&event)?;
             log::record(
                 "event.reported",
                 json!({
@@ -186,14 +320,8 @@ async fn listen(
             );
             return Ok(());
         }
-        let interval = poll_interval.unwrap_or_else(|| {
-            if ready_at.elapsed() < FAST_POLL_DURATION {
-                FAST_POLL_INTERVAL_MILLIS
-            } else {
-                DEFAULT_POLL_INTERVAL_MILLIS
-            }
-        });
-        match synchronize_github(&store, &github, &repository, first_seen, interval).await {
+        let interval = github_poll_interval(poll_interval, ready_at);
+        match synchronize_github(&store, &github, &repository, first_seen, interval, 0).await {
             Ok(true) => {}
             Ok(false) => tokio::time::sleep(STORE_READ_INTERVAL).await,
             Err(error)
@@ -205,6 +333,16 @@ async fn listen(
     }
 }
 
+fn github_poll_interval(poll_interval: Option<u64>, ready_at: Instant) -> u64 {
+    poll_interval.unwrap_or_else(|| {
+        if ready_at.elapsed() < FAST_POLL_DURATION {
+            FAST_POLL_INTERVAL_MILLIS
+        } else {
+            DEFAULT_POLL_INTERVAL_MILLIS
+        }
+    })
+}
+
 /// Synchronizes GitHub events for one repository. The store owns contention,
 /// identities, append order, and the atomic checkpoint advance.
 async fn synchronize_github(
@@ -213,6 +351,7 @@ async fn synchronize_github(
     repository: &ResolvedRepository,
     first_seen: u64,
     interval: u64,
+    backfill_millis: u64,
 ) -> Result<bool, Error> {
     let poll_started = Instant::now();
     match store
@@ -229,14 +368,26 @@ async fn synchronize_github(
                 through_millis: import.window.through_millis,
                 replay: import.window.replay.clone(),
             };
+            let mut direct_window = window();
+            let (direct_ids, fetch) = if import.fresh && backfill_millis > 0 {
+                direct_window.first_seen_millis = direct_window
+                    .first_seen_millis
+                    .saturating_sub(backfill_millis);
+                direct_window.checkpoint_millis = direct_window
+                    .checkpoint_millis
+                    .saturating_sub(backfill_millis);
+                (&[][..], EventFetch::Backfill)
+            } else {
+                (pull_request_ids.as_slice(), EventFetch::Direct)
+            };
             let activity = github
                 .fetch_events(
                     &repository.id,
                     &repository.name_with_owner,
-                    &pull_request_ids,
-                    window(),
+                    direct_ids,
+                    direct_window,
                     states,
-                    false,
+                    fetch,
                 )
                 .await?;
             let has_events = activity.has_events();
@@ -252,7 +403,7 @@ async fn synchronize_github(
                     &[],
                     window(),
                     import.pull_request_states().await?,
-                    true,
+                    EventFetch::Search,
                 );
                 if pull_request_ids.is_empty() {
                     import.finish(search.await?).await?;
@@ -288,6 +439,20 @@ fn parse_poll_interval(value: &str) -> Result<u64, String> {
         return Err("poll interval is too large".to_owned());
     }
     Ok(millis as u64)
+}
+
+fn parse_handle(value: &str) -> Result<String, String> {
+    if value.trim().is_empty() {
+        return Err("handle must contain a non-whitespace character".to_owned());
+    }
+    Ok(value.to_owned())
+}
+
+fn parse_message(value: &str) -> Result<String, String> {
+    if value.trim().is_empty() {
+        return Err("message must contain a non-whitespace character".to_owned());
+    }
+    Ok(value.to_owned())
 }
 
 fn parse_pr(value: &str) -> Result<u64, String> {

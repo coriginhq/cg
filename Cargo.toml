@@ -8,14 +8,16 @@ description = "Wait for one GitHub repository event"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+crossterm = "0.29"
 graphql_client = "0.16"
 humantime = "2"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "unstable-rendered-line-info"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sea-orm = { version = "2.0", default-features = false, features = ["macros", "runtime-tokio", "sqlx-sqlite"] }
 thiserror = "2"
-time = { version = "0.3", features = ["formatting", "parsing"] }
-tokio = { version = "1", features = ["io-util", "process", "rt", "macros", "time"] }
+time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
+tokio = { version = "1", features = ["io-util", "process", "rt", "macros", "sync", "time"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 
 [lints.rust]
